@@ -678,5 +678,199 @@ IAM rolleri ise ingestion ve analytics bileşenlerinin AWS kaynaklarına kontrol
 
 Bu altyapı, sistemdeki hataların tespit edilmesini kolaylaştırırken operasyonel güvenilirliğin artırılması için bir temel oluşturmaktadır.
 
-11. **Performans, AWS Maliyetleri ve Sınırlamalar**  
-12. **Sonuç ve Gelecek Geliştirmeler**
+
+## 11. Performans, AWS Maliyetleri ve Sistem Sınırlamaları
+
+### 11.1. Performans Değerlendirmesi
+
+Sistemin performansı, AWS Lambda çalışma süreleri, Amazon Athena veri tarama miktarı ve AWS CodeBuild işlemleri üzerinden değerlendirilmiştir.
+
+**AWS Lambda Performansı**
+
+| Metrik | Ingestion Lambda | Analytics API Lambda |
+|---|---:|---:|
+| Toplam çağrı | 6 | 122 |
+| Ortalama çalışma süresi | 914 ms | 2.589 ms |
+| Minimum süre | 36,84 ms | 1,56 ms |
+| Maksimum süre | 1.585 ms | 8.173 ms |
+| Bellek | 1.024 MB | 256 MB |
+
+Analytics API'nin ortalama çalışma süresi yaklaşık **2,59 saniye** olarak ölçülmüştür.
+
+Testler sırasında, hesabın 10 eşzamanlı Lambda çalışmasıyla sınırlı olması nedeniyle `429 ConcurrentInvocationLimitExceeded` hatası gözlemlenmiştir.
+
+Bu nedenle özellikle eşzamanlı API isteklerinin yönetilmesi, performans açısından geliştirilmesi gereken bir alan olarak değerlendirilmiştir.
+
+### 11.2. AWS Kaynak Kullanımı
+
+Proje kapsamında kullanılan AWS servislerinin kaynak tüketimi konsol ve CloudWatch metriklerinden elde edilmiştir.
+
+| AWS Servisi | Ölçülen Kullanım |
+|---|---|
+| Amazon S3 | 735 nesne, yaklaşık 220 MB |
+| AWS Lambda | 128 toplam çağrı |
+| Amazon Athena | 76,39 MB veri tarama, 334 metrik örneği |
+| Amazon DynamoDB | 9 kayıt, yaklaşık 2,82 KB tablo depolaması |
+| Amazon SNS | 2 yayımlanan mesaj, 2 başarılı teslimat |
+| Amazon CloudWatch | 452,02 KB log ingestion, 386,58 KB log depolama |
+| Amazon ECR | 25 image, toplam bildirilen 5.384,31 MB |
+| AWS CodeBuild | 26 build, 19,3 dakika toplam çalışma süresi |
+
+Ölçümler ağırlıklı olarak son 30 günlük kullanım verilerine dayanmaktadır. S3, DynamoDB ve ECR depolama değerleri ise ölçüm anındaki mevcut durumu göstermektedir.
+
+### 11.3. AWS Maliyet Analizi
+
+Maliyet analizi, ücretsiz kullanım hakları ve AWS kredileri düşülmeden önceki kaynak tüketimini değerlendirmek amacıyla hazırlanmıştır.
+
+| AWS Servisi | Hesaplanan USD Karşılığı | Hesaplama Açıklaması |
+|---|---:|---|
+| Amazon S3 | $0,00510 | Mevcut 220 MB depolamanın bir ay sabit kaldığı varsayımı |
+| AWS Lambda | $0,00143 | Çağrı sayısı, bellek ve ortalama çalışma süresi |
+| Amazon Athena | $0,01670 | 334 örneğin ayrı, ücretlendirilebilir küçük sorgular olduğu varsayımı |
+| Amazon DynamoDB | $0,00000264 | Ölçülen okuma/yazma birimleri ve tablo depolaması |
+| Amazon SNS | $0,000041 | Mesaj yayımlama ve e-posta teslimatları |
+| Amazon CloudWatch | $0,000238 | Log ingestion ve depolama |
+| Amazon ECR | $0,53843 | Bildirilen toplam image boyutunun aylık depolama varsayımı |
+| AWS CodeBuild | En az $0,130 | Linux EC2 Small varsayımıyla, build başına dakika yuvarlaması |
+
+**Maliyet hesaplamalarında kullanılan başlıca varsayımlar:**
+
+- S3 Standard: yaklaşık $0,023/GB-ay
+- Lambda x86: yaklaşık $0,0000166667/GB-saniye ve $0,20/milyon istek
+- Athena: $5/TB, sorgu başına minimum 10 MB
+- ECR private repository: yaklaşık $0,10/GB-ay
+- CodeBuild Linux EC2 Small: yaklaşık $0,005/dakika
+
+Bu değerler referans fiyatlardır. Kesin maliyet AWS bölgesi, servis yapılandırması ve kullanım dönemine göre değişebilir.
+
+### 11.4. Amazon Athena Maliyet Değerlendirmesi
+
+Athena workgroup için son 30 günde **76,39 MB** veri tarama ve 334 `ProcessedBytes` metrik örneği gözlemlenmiştir.
+
+Ham veri miktarının $5/TB üzerinden hesaplanan karşılığı yaklaşık **$0,000382** olmaktadır.
+
+Ancak Athena, ücretlendirilebilir SQL sorgularında sorgu başına minimum 10 MB veri tarama miktarı uygulamaktadır.
+
+334 örneğin tamamının bu minimuma tabi ayrı sorgular olduğu varsayılırsa:
+
+`334 × 10 MB × $5/TB ≈ $0,0167`
+
+Bu değer kesin fatura tutarı değil, sorgu sayısına ilişkin varsayıma dayanan bir maliyet senaryosudur. Gerçek maliyet için her sorgunun faturalandırılabilir tarama miktarı gereklidir.
+
+### 11.5. Docker Image ve CodeBuild Maliyetleri
+
+Amazon ECR üzerinde `instacart-analytics-api` repository'sinde **25 container image** bulunmaktadır.
+
+Bildirilen toplam image boyutu 5.384,31 MB'dir. Bu miktarın tamamının ay boyunca ücretlendirilebilir depolama oluşturduğu varsayımıyla aylık maliyet yaklaşık **$0,54** olmaktadır.
+
+Ancak image'ların ortak katmanları ve ay içindeki depolama değişimleri nedeniyle gerçek ECR maliyeti farklı olabilir.
+
+AWS CodeBuild tarafında CloudWatch üzerinden şu sonuçlar elde edilmiştir:
+
+| Metrik | Değer |
+|---|---:|
+| Toplam build | 26 |
+| Başarılı build | 25 |
+| Başarısız build | 0 |
+| Ölçülen toplam süre | 19,3 dakika |
+
+EC2 tabanlı CodeBuild işlemlerinde süre her build için ayrı ayrı tam dakikaya yuvarlanır.
+
+Bu nedenle 26 build için en az 26 ücretlendirilebilir dakika oluşur.
+
+Linux EC2 Small kullanıldığı varsayımıyla minimum maliyet:
+
+`26 dakika × $0,005 = $0,13`
+
+Gerçek maliyet, her build'in ayrı süresine ve kullanılan compute türüne bağlıdır.
+
+### 11.6. Genel Maliyet Değerlendirmesi
+
+Toplanan AWS kullanım metrikleri ve referans birim fiyatlarla oluşturulan hesaplama senaryosunda toplam maliyet yaklaşık **0,69 USD** olarak elde edilmiştir.
+
+Bu tutar **gerçek AWS faturası değildir**. Hesaplamada bazı servislerin mevcut depolama miktarlarının ay boyunca sabit kaldığı, Athena metrik örneklerinin ayrı sorgulara karşılık geldiği ve CodeBuild'in Linux EC2 Small işlem kapasitesi kullandığı varsayılmıştır.
+
+Ayrıca bütün ölçümler aynı faturalama dönemini temsil etmediğinden toplam değer, kesin maliyet yerine **kaynak tüketiminin yaklaşık maliyet büyüklüğünü** göstermektedir.
+
+Gerçek faturalama tutarı, AWS ücretsiz kullanım hakları ve krediler dikkate alınarak ayrıca değerlendirilmelidir.
+
+### 11.7. Sistem Sınırlamaları
+
+| Sınırlama | Etkisi |
+|---|---|
+| Lambda concurrency kotası | Yoğun isteklerde HTTP 429 oluşabilmesi |
+| Athena sorgu gecikmesi | Dashboard yanıt sürelerinin artabilmesi |
+| Otomatik recovery eksikliği | Yarım kalan batch'lerin `PROCESSING` durumunda kalabilmesi |
+| Bildirim retry eksikliği | SNS mesajlarının bazı hata durumlarında yeniden gönderilememesi |
+| Commit yaklaşımının sınırları | Tam ACID transaction garantisi bulunmaması |
+| S3 Static Website Hosting | Doğrudan HTTPS desteğinin bulunmaması |
+| Sentetik fiyat ve tarihler | Gelir analizlerinin gerçek ticari verileri temsil etmemesi |
+
+### 11.8. Gelecek İyileştirmeler
+
+Sistemin üretim ortamına daha uygun hâle getirilmesi için aşağıdaki geliştirmeler değerlendirilmektedir:
+
+- Frontend API isteklerinin sınırlandırılması ve önbellekleme
+- Lambda concurrency kotası ve sorgu sürelerinin optimizasyonu
+- Batch işlemleri için otomatik recovery ve güvenli retry
+- CloudWatch alarm kurallarının geliştirilmesi
+- Kullanılmayan ECR image'ları için lifecycle policy uygulanması
+- Athena sorgularında veri tarama miktarının azaltılması
+- Frontend için HTTPS ve erişim güvenliğinin güçlendirilmesi
+
+### 11.9. Sonuç
+
+Gerçek AWS kullanım ölçümleri, geliştirilen Instacart Analytics platformunun düşük kaynak tüketimiyle çalışabildiğini göstermektedir.
+
+Sunucusuz mimari sayesinde sürekli çalışan sunuculara ihtiyaç duyulmamış; veri işleme, analitik sorgulama ve API hizmetleri kullanım bazlı AWS servisleri üzerinden gerçekleştirilmiştir.
+
+Maliyet analizi, özellikle container image depolamasının takip edilmesi gerektiğini göstermiştir. Performans açısından ise Lambda concurrency yönetimi, Athena sorgu gecikmeleri ve otomatik hata kurtarma mekanizmaları öncelikli iyileştirme alanlarıdır.
+
+## 12. Genel Sonuç ve Proje Değerlendirmesi
+
+Bu proje kapsamında, Instacart e-ticaret veri seti kullanılarak AWS üzerinde **sunucusuz (serverless), batch tabanlı bir veri işleme ve analitik platformu** geliştirilmiştir.
+
+Sistem; verilerin Amazon S3 üzerinde depolanmasını, AWS Lambda aracılığıyla doğrulanıp Parquet formatına dönüştürülmesini, Amazon Athena ile sorgulanmasını ve React tabanlı bir dashboard üzerinden görselleştirilmesini sağlamaktadır.
+
+### 12.1. Elde Edilen Sonuçlar
+
+Proje kapsamında aşağıdaki temel çıktılar elde edilmiştir:
+
+| Başarı Göstergesi | Sonuç |
+|---|---|
+| İşlenen batch sayısı | 15 |
+| Toplam sipariş | 750.000 |
+| Toplam sipariş ürün satırı | 7.857.837 |
+| Veri depolama | Amazon S3 Data Lake |
+| Veri işleme | AWS Lambda, CSV → Parquet |
+| Analitik sorgulama | Amazon Athena |
+| Veri güvenilirliği | SHA-256, idempotency ve commit kontrolü |
+| Analitik API | Python tabanlı REST API |
+| Görselleştirme | React Analytics Dashboard |
+| Sistem izleme | CloudWatch, DynamoDB ve SNS |
+
+Yeni veri işleme mimarisi, `batch_0015` yüklemesiyle test edilmiş; Parquet çıktıları ve commit kaydı oluşturularak verilerin analitik katmana aktarılması sağlanmıştır.
+
+### 12.2. Teknik Kazanımlar
+
+Proje geliştirme sürecinde yalnızca veri analizi değil, veri mühendisliğinin farklı aşamaları da uygulanmıştır.
+
+**Veri mühendisliği:** Büyük hacimli CSV dosyalarının artımlı olarak işlenmesi, veri doğrulama kontrollerinin geliştirilmesi ve Parquet tabanlı veri gölü oluşturulması.
+
+**Backend geliştirme:** Amazon Athena ile entegre çalışan, parametrik sorguları destekleyen ve AWS Lambda üzerinde çalışan REST API geliştirilmesi.
+
+**Veri güvenilirliği:** Tekrarlı işlemlerin önlenmesi, dosya bütünlüğünün doğrulanması ve commit tabanlı veri yayımlama yaklaşımının uygulanması.
+
+**Cloud & DevOps:** Docker, Amazon ECR ve AWS CodeBuild kullanılarak container tabanlı deployment sürecinin gerçekleştirilmesi.
+
+**İzleme ve güvenlik:** CloudWatch loglarının incelenmesi, DynamoDB ile olay takibi, SNS bildirimleri ve IAM izinlerinin yönetilmesi.
+
+### 12.3. Genel Değerlendirme
+
+Geliştirilen platform, e-ticaret verilerinin kaynak dosyalardan alınarak analiz edilebilir ve görselleştirilebilir hâle getirilmesini sağlayan bütünleşik bir sistem ortaya koymuştur.
+
+AWS servislerinin birbirleriyle entegrasyonu sayesinde sürekli çalışan bir sunucuya ihtiyaç duyulmadan veri işleme ve analitik işlemleri gerçekleştirilebilmiştir.
+
+Gerçek kullanım ölçümleri üzerinden yapılan maliyet değerlendirmesi, mevcut proje ölçeğinde kaynak tüketiminin düşük olduğunu göstermiştir. Bununla birlikte concurrency, sorgu performansı ve otomatik hata kurtarma gibi alanların geliştirilmesi gerektiği belirlenmiştir.
+
+**Sonuç olarak proje**, veri toplama, veri doğrulama, depolama, analitik sorgulama, API geliştirme ve görselleştirme aşamalarını kapsayan uçtan uca bir veri mühendisliği uygulaması olarak tamamlanmıştır. Mevcut mimari, ileride daha gelişmiş veri işleme, izleme ve performans optimizasyonlarının uygulanabileceği bir temel sunmaktadır.
